@@ -572,7 +572,7 @@ const ShiftParser = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = 'v1.3', APP_BUILD = 23;
+const APP_VERSION = 'v1.3', APP_BUILD = 24;
 const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/';
 const CATS = ['コース', '単品', '調味料', '仕込み'];
 const WD = '日月火水木金土';
@@ -628,6 +628,8 @@ async function loadAll() {
   [S.recipes, S.courses, S.tables, S.shifts] = await Promise.all(['recipes', 'courses', 'tables', 'shifts'].map(DB.all));
   for (const { k, v } of await DB.all('kv')) S.kv[k] = v;
   for (const c of S.courses) if (migrateCourse(c)) await DB.put('courses', c);
+  const pc = S.kv.pay;
+  if (pc && !pc.shift && pc.cutoff === 20 && pc.payMonth === 1 && pc.payDay === 0) await setKv('pay', { ...pc, payMonth: 0, shift: 'prev' });
 }
 const setKv = (k, v) => { S.kv[k] = v; return DB.put('kv', { k, v }); };
 const recipeById = id => S.recipes.find(r => r.id === id);
@@ -984,7 +986,35 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 /* ========== 勤怠・給料 ==========
    勤怠は S.kv.work = { 'YYYY-MM-DD': { s: 開始分, e: 終了分（翌日は+1440）, b: 休憩分 } }。この端末の中だけに保存
    割増は法定どおり：深夜（22〜5時）+25%、残業（1日8時間超・週40時間超）+25%、深夜の残業 +50% */
-const PAY_DEF = { rate: 1240, cutoff: 20, payMonth: 1, payDay: 0 }; // cutoff 0=末日締め / payDay 0=末日払い
+const PAY_DEF = { rate: 1240, cutoff: 20, payMonth: 0, payDay: 0, shift: 'prev' }; // cutoff 0=末日締め / payDay 0=末日払い / shift 休みのときprev=前の営業日・next=次・none=そのまま
+/* 日本の祝日（振替休日・国民の休日を含む。春分・秋分は計算式） */
+const _holCache = {};
+function jpHolidays(y) {
+  if (_holCache[y]) return _holCache[y];
+  const set = new Set(), add = (m, d) => set.add(`${y}-${pad(m)}-${pad(d)}`);
+  const nthMon = (m, n) => { const f = new Date(y, m - 1, 1).getDay(); return 1 + ((8 - f) % 7) + (n - 1) * 7; };
+  [[1, 1], [2, 11], [2, 23], [4, 29], [5, 3], [5, 4], [5, 5], [8, 11], [11, 3], [11, 23]].forEach(([m, d]) => add(m, d));
+  add(1, nthMon(1, 2)); add(7, nthMon(7, 3)); add(9, nthMon(9, 3)); add(10, nthMon(10, 2));
+  const k = y - 1980;
+  add(3, Math.floor(20.8431 + 0.242194 * k - Math.floor(k / 4)));
+  add(9, Math.floor(23.2488 + 0.242194 * k - Math.floor(k / 4)));
+  for (const h of [...set].sort()) { // 日曜の祝日 → 次の平日を振替休日
+    const d = parseYmd(h);
+    if (d.getDay() === 0) { do d.setDate(d.getDate() + 1); while (set.has(ymd(d))); set.add(ymd(d)); }
+  }
+  for (const h of [...set]) { // 祝日にはさまれた平日 → 国民の休日
+    const d = parseYmd(h); d.setDate(d.getDate() + 2);
+    if (set.has(ymd(d))) { const mid = parseYmd(h); mid.setDate(mid.getDate() + 1); if (mid.getDay() !== 0) set.add(ymd(mid)); }
+  }
+  return (_holCache[y] = set);
+}
+/* 銀行の営業日（土日・祝日・12/31〜1/3 は休み） */
+function isBizDay(d) {
+  const w = d.getDay(), m = d.getMonth() + 1, dd = d.getDate();
+  if (w === 0 || w === 6) return false;
+  if ((m === 12 && dd === 31) || (m === 1 && dd <= 3)) return false;
+  return !jpHolidays(d.getFullYear()).has(ymd(d));
+}
 const payCfg = () => ({ ...PAY_DEF, ...(S.kv.pay || {}) });
 const works = () => S.kv.work || {};
 const yen = n => '¥' + Math.round(n).toLocaleString('ja-JP');
@@ -1007,7 +1037,9 @@ function periodOf(dateStr) {
     start = new Date(pm.getFullYear(), pm.getMonth(), Math.min(c.cutoff, dim(pm.getFullYear(), pm.getMonth())) + 1);
   } else { start = new Date(y, m, 1); end = new Date(y, m + 1, 0); }
   const pay = c.payDay ? new Date(end.getFullYear(), end.getMonth() + c.payMonth, c.payDay) : new Date(end.getFullYear(), end.getMonth() + c.payMonth + 1, 0);
-  return { start: ymd(start), end: ymd(end), pay: ymd(pay) };
+  const raw = ymd(pay);
+  if (c.shift !== 'none') { const step = c.shift === 'next' ? 1 : -1; while (!isBizDay(pay)) pay.setDate(pay.getDate() + step); }
+  return { start: ymd(start), end: ymd(end), pay: ymd(pay), payRaw: raw };
 }
 /* 1日ごとの時間区分と金額。週40時間は日曜始まりで数える */
 function calcDays(W) {
@@ -1061,7 +1093,7 @@ function viewPay() {
     .map(([label, k, mul, v]) => ({ label, mul, m: v ?? sum(done, k) })).filter(x => x.m > 0);
   return `<div class="datebar">
       <button class="navb" data-act="payMove" data-d="-1" aria-label="前の期間">◀</button>
-      <div class="d"><b>${dm(per.start)}〜${dm(per.end)}</b><span class="small muted">${pd.getMonth() + 1}月${pd.getDate()}日 支給${per.start <= today && today <= per.end ? '' : ` ・ <button class="link" data-act="payToday">今の期間へ</button>`}</span></div>
+      <div class="d"><b>${dm(per.start)}〜${dm(per.end)}</b><span class="small muted">${pd.getMonth() + 1}月${pd.getDate()}日（${WD[pd.getDay()]}）支給${per.pay !== per.payRaw ? `<span class="xs">（${dm(per.payRaw)}が休みのため）</span>` : ''}${per.start <= today && today <= per.end ? '' : ` ・ <button class="link" data-act="payToday">今の期間へ</button>`}</span></div>
       <button class="navb" data-act="payMove" data-d="1" aria-label="次の期間">▶</button></div>
     <div class="card paysum">
       <div class="small muted">入力済みの給料</div>
@@ -1541,6 +1573,7 @@ const SHEETS = {
           <div class="row"><label class="f grow">締め日<select id="p_cut">${opt([5, 10, 15, 20, 25, 0], c.cutoff, v => v ? `${v}日` : '末日')}</select></label>
             <label class="f grow">支給月<select id="p_pm">${opt([0, 1, 2], c.payMonth, v => ['当月', '翌月', '翌々月'][v])}</select></label>
             <label class="f grow">支給日<select id="p_pd">${opt([...Array.from({ length: 28 }, (_, i) => i + 1), 0], c.payDay, v => v ? `${v}日` : '末日')}</select></label></div>
+          <label class="f">支給日が土日・祝日・年末年始（12/31〜1/3）のとき<select id="p_sh">${[['prev', '前の営業日に支給'], ['next', '次の営業日に支給'], ['none', 'ずらさない']].map(([v, l]) => `<option value="${v}" ${c.shift === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <button class="btn block mt" data-act="savePay">保存</button>
           <p class="xs muted">深夜（22〜5時）と残業（1日8時間・週40時間を超えた分）は法定どおり割増で計算します。</p>`; })()}</div>
         <h3>コース</h3>
@@ -1706,7 +1739,7 @@ const A = {
   savePay: async () => {
     const rate = Math.round(+$('#p_rate').value);
     if (!(rate > 0)) { toast('時給を入れてください'); return; }
-    await setKv('pay', { rate, cutoff: +$('#p_cut').value, payMonth: +$('#p_pm').value, payDay: +$('#p_pd').value });
+    await setKv('pay', { rate, cutoff: +$('#p_cut').value, payMonth: +$('#p_pm').value, payDay: +$('#p_pd').value, shift: $('#p_sh').value });
     toast('保存しました'); renderSheet();
   },
   openSettings: () => pushSheet({ type: 'settings' }),
