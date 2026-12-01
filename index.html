@@ -70,6 +70,15 @@ label.f>input,label.f>select,label.f>textarea{margin-top:4px;color:var(--ink);fo
 .shift:last-child{border-bottom:0}
 .shift .t{font-variant-numeric:tabular-nums;font-weight:700;white-space:nowrap;font-size:16px}
 .shift .n{flex:1;min-width:0}
+.wheel{position:relative;display:flex;align-items:center;justify-content:center;gap:2px;height:120px;background:var(--surface);border-radius:12px;box-shadow:var(--shadow);overflow:hidden;user-select:none;-webkit-user-select:none}
+.wheel::before{content:"";position:absolute;left:8px;right:8px;top:40px;height:40px;border-radius:8px;background:var(--gold-soft);pointer-events:none}
+.wcol{position:relative;width:56px;height:120px;overflow-y:scroll;scroll-snap-type:y mandatory;scrollbar-width:none;-webkit-mask-image:linear-gradient(transparent,#000 30%,#000 70%,transparent);mask-image:linear-gradient(transparent,#000 30%,#000 70%,transparent)}
+.wcol::-webkit-scrollbar{display:none}
+.wcol .sp{height:40px}
+.wi{height:40px;line-height:40px;text-align:center;font-size:22px;font-variant-numeric:tabular-nums;color:var(--ink2);scroll-snap-align:center;cursor:pointer}
+.wi.on{color:var(--ink);font-weight:700}
+.wsep{position:relative;font-size:22px;font-weight:700}
+.wrow{align-items:flex-end}
 .paysum{text-align:center;padding:16px}
 .paykinds{padding:6px 14px 10px}
 .paysum .big{font-family:var(--serif);font-size:34px;font-weight:700;letter-spacing:.02em;margin:2px 0}
@@ -563,7 +572,7 @@ const ShiftParser = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = 'v1.3', APP_BUILD = 22;
+const APP_VERSION = 'v1.3', APP_BUILD = 23;
 const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/';
 const CATS = ['コース', '単品', '調味料', '仕込み'];
 const WD = '日月火水木金土';
@@ -726,6 +735,7 @@ function renderSheet(scrollTop) {
   el.innerHTML = `<div class="sh"><button class="iconbtn" data-act="back" aria-label="戻る">${ICON_BACK}</button><h2>${v.title}</h2>${v.right || ''}</div><div class="sb">${v.body}</div>`;
   el.classList.add('open');
   document.body.style.overflow = 'hidden';
+  initWheels(el);
   if (scrollTop) el.scrollTop = 0;
 }
 const cur = () => S.sheets[S.sheets.length - 1];
@@ -1085,6 +1095,43 @@ function myWorkCard(d) {
     <button class="btn sm ${w ? '' : 'pri'}" data-act="workOpen" data-d="${d}">${w ? '修正' : '実績を入力'}</button></div>`;
 }
 
+/* ========== 時刻ホイール（上下スクロールで時・分を選ぶ） ==========
+   値は中の hidden input（id）に 'HH:MM' で入る。シートを描いたあと initWheels で位置合わせ */
+const WH_ITEM = 40;
+function timeWheel(id, val) {
+  const [h, m] = String(val || '00:00').split(':').map(n => Math.max(0, +n || 0));
+  const col = (n, k) => `<div class="wcol" data-k="${k}"><div class="sp"></div>${Array.from({ length: n }, (_, i) => `<div class="wi" data-v="${i}">${pad(i)}</div>`).join('')}<div class="sp"></div></div>`;
+  return `<div class="wheel" data-h="${h % 24}" data-m="${m % 60}">${col(24, 'h')}<span class="wsep">:</span>${col(60, 'm')}<input type="hidden" id="${id}" value="${pad(h % 24)}:${pad(m % 60)}"></div>`;
+}
+/* 保存の直前に、スクロール位置から値を読み直す（動いている途中でも最新にする） */
+function syncWheels() {
+  document.querySelectorAll('.wheel').forEach(w => {
+    w.querySelectorAll('.wcol').forEach(c => { w.dataset[c.dataset.k] = Math.max(0, Math.min(c.querySelectorAll('.wi').length - 1, Math.round(c.scrollTop / WH_ITEM))); });
+    w.querySelector('input').value = `${pad(+w.dataset.h)}:${pad(+w.dataset.m)}`;
+  });
+}
+function initWheels(root) {
+  root.querySelectorAll('.wheel').forEach(w => {
+    const inp = w.querySelector('input');
+    w.querySelectorAll('.wcol').forEach(c => {
+      const k = c.dataset.k, items = c.querySelectorAll('.wi');
+      const mark = i => items.forEach((el, j) => el.classList.toggle('on', j === i));
+      const place = () => { c.scrollTop = +w.dataset[k] * WH_ITEM; mark(+w.dataset[k]); };
+      place(); requestAnimationFrame(place);
+      let raf = 0;
+      c.addEventListener('scroll', () => {
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => {
+          const i = Math.max(0, Math.min(items.length - 1, Math.round(c.scrollTop / WH_ITEM)));
+          w.dataset[k] = i; mark(i);
+          inp.value = `${pad(+w.dataset.h)}:${pad(+w.dataset.m)}`;
+        });
+      }, { passive: true });
+      c.addEventListener('click', e => { const it = e.target.closest('.wi'); if (it) c.scrollTo({ top: +it.dataset.v * WH_ITEM, behavior: 'smooth' }); });
+    });
+  });
+}
+
 /* ========== 席の配置図 ========== */
 /* 手書きの配置図をもとにした座標（単位は図の1/10px）。cap は席の定員 */
 /* 大きさは定員で統一：カウンター丸 / 2名 9×9 / 4名 10×17 / 6名テーブル 10×24 / 個室 10×19。行ごとに中心をそろえる */
@@ -1357,9 +1404,8 @@ const SHEETS = {
       right: `<button class="btn sm" data-act="workSave">保存</button>`,
       body: `<label class="f">日付<input type="date" id="w_date" value="${sh.date}"></label>
         ${plan ? `<p class="xs muted">シフト予定：${fmtMin(plan.start)}〜${plan.end != null ? fmtMin(plan.end) : '?'}</p>` : ''}
-        <div class="row"><label class="f grow">出勤<input type="time" id="w_s" value="${timeVal(v.s)}"></label><label class="f grow">退勤<input type="time" id="w_e" value="${timeVal(v.e)}"></label></div>
+        <div class="row wrow"><div class="grow"><div class="f">出勤</div>${timeWheel('w_s', timeVal(v.s))}</div><div class="grow"><div class="f">退勤</div>${timeWheel('w_e', timeVal(v.e))}</div></div>
         <p class="xs muted">退勤が出勤より前の時刻なら、翌日の退勤として計算します（例：17:00〜00:30）</p>
-        <label class="f">休憩（分）<input type="number" id="w_b" inputmode="numeric" min="0" step="5" value="${v.b || 0}"></label>
         <button class="btn pri block mt2" data-act="workSave">保存</button>
         ${w ? `<button class="btn block danger mt" data-act="workDel">この日の勤怠を削除</button>` : ''}
         <p class="xs muted mt">${x.getMonth() + 1}月${x.getDate()}日（${WD[x.getDay()]}）。勤怠と給料はこの端末の中だけに保存されます。</p>`
@@ -1413,7 +1459,7 @@ const SHEETS = {
         <div class="f">人数</div><div class="stepper"><button data-act="tppl" data-d="-1">−</button><span class="v" id="t_ppl">${d.people}<span class="small">名</span></span><button data-act="tppl" data-d="1">＋</button></div>
         ${S.courses.length ? '' : '<div class="warn">コースが未登録です。設定から一括取り込みかコース追加をしてください</div>'}
         <button class="btn pri block mt2" data-act="startTable" data-mode="now" ${S.courses.length ? '' : 'disabled'}>今すぐ開始</button>
-        <div class="row mt"><input type="time" id="t_time" value="${d.time}" class="grow"><button class="btn" data-act="startTable" data-mode="time" ${S.courses.length ? '' : 'disabled'}>この時刻で開始</button></div>`
+        <div class="row mt wrow"><div class="grow">${timeWheel('t_time', d.time)}</div><button class="btn" data-act="startTable" data-mode="time" ${S.courses.length ? '' : 'disabled'}>この時刻で開始</button></div>`
     };
   },
   table(sh) {
@@ -1557,7 +1603,7 @@ function collectRecipe(sh) {
   d.steps = $('#e_steps').value.split('\n').map(s => s.trim()).filter(Boolean);
   d.memo = $('#e_memo').value.trim();
 }
-function keepAddDraft(sh) { sh.draft.courseId = $('#t_course').value; sh.draft.time = $('#t_time').value; }
+function keepAddDraft(sh) { syncWheels(); sh.draft.courseId = $('#t_course').value; sh.draft.time = $('#t_time').value; }
 function collectCourse(sh) {
   const c = sh.draft;
   c.name = $('#c_name').value.trim();
@@ -1643,14 +1689,14 @@ const A = {
   workOpen: el => pushSheet({ type: 'work', date: el.dataset.d }),
   workNew: () => pushSheet({ type: 'work', date: ymd(new Date()) }),
   workSave: async () => {
-    const sh = cur(); if (sh.type !== 'work') return;
+    const sh = cur(); if (sh.type !== 'work') return; syncWheels();
     const d = $('#w_date').value, ts = $('#w_s').value, te = $('#w_e').value;
     if (!d || !ts || !te) { toast('日付と時刻を入れてください'); return; }
     const toMin = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
     let s = toMin(ts), e = toMin(te); if (e <= s) e += 1440;
     const W = { ...works() };
     if (d !== sh.date) delete W[sh.date];
-    W[d] = { s, e, b: Math.max(0, Math.round(+$('#w_b').value || 0)) };
+    W[d] = { s, e, b: (works()[sh.date] || {}).b || 0 };
     await setKv('work', W); closeSheet(); toast('保存しました');
   },
   workDel: async () => {
@@ -1700,9 +1746,9 @@ const A = {
     if (ss.length) sh.draft.people = ss.reduce((n, s) => n + (seatByNo(s)?.cap || 1), 0);
     renderSheet();
   },
-  tppl: el => { const sh = cur(); sh.draft.courseId = $('#t_course').value; sh.draft.time = $('#t_time').value; sh.draft.people = Math.max(1, sh.draft.people + +el.dataset.d); renderSheet(); },
+  tppl: el => { syncWheels(); const sh = cur(); sh.draft.courseId = $('#t_course').value; sh.draft.time = $('#t_time').value; sh.draft.people = Math.max(1, sh.draft.people + +el.dataset.d); renderSheet(); },
   startTable: async el => {
-    unlockAudio();
+    unlockAudio(); syncWheels();
     const sh = cur(); const c = courseById($('#t_course').value); if (!c) return;
     if (!sh.draft.seats.length) { toast('席を選んでください'); return; }
     let startAt = Date.now();
