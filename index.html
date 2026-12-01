@@ -174,7 +174,7 @@ img.full{width:100%;border-radius:12px}
 /* ===== 白基調テーマ：生成りの背景＋白カード＋黒（ロゴ）＋少しの金 ===== */
 header.top{background:#1a1a1a;color:#fff}
 header.top h1{font-family:var(--serif);font-weight:600;letter-spacing:.12em;display:flex;align-items:center}
-header.top h1 b{display:inline-block;width:32px;height:32px;border-radius:50%;background:url(icon-192.png) center/cover;font-size:0;margin-right:10px;box-shadow:0 0 0 1.5px var(--gold)}
+header.top h1 b{display:inline-block;width:32px;height:32px;border-radius:50%;background:url(icon-192.png) center/cover;font-size:0;margin-right:10px;border:1.5px solid var(--gold);box-sizing:border-box;flex:none}
 #wl{color:#fff}
 #sheet .sh{background:#1a1a1a;color:#fff}
 #sheet .sh h2{font-family:var(--serif);letter-spacing:.05em}
@@ -546,7 +546,7 @@ const ShiftParser = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = 'v1.3', APP_BUILD = 20;
+const APP_VERSION = 'v1.3', APP_BUILD = 21;
 const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/';
 const CATS = ['コース', '単品', '調味料', '仕込み'];
 const WD = '日月火水木金土';
