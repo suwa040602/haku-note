@@ -546,7 +546,7 @@ const ShiftParser = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = 'v1.3', APP_BUILD = 19;
+const APP_VERSION = 'v1.3', APP_BUILD = 20;
 const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/';
 const CATS = ['コース', '単品', '調味料', '仕込み'];
 const WD = '日月火水木金土';
@@ -909,7 +909,8 @@ async function syncData() {
             if (R) needPush = true;
             continue;
           }
-          if (R && rt > lt) {
+          // 同じ更新時刻でもレシピ画像が食い違うとき（古い版が画像を落として保存した場合）は元データを採用
+          if (R && (rt > lt || (rt === lt && (R.icon || '') !== (L?.icon || '')))) {
             const n = norm({ ...R, photos: L?.photos || [] }); n.updatedAt = rt;
             upsert(list, n); await DB.put(store, n); changed = true;
           } else if (L && lt > rt) needPush = true;
